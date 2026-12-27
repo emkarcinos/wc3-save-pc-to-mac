@@ -1,4 +1,4 @@
-"""Convert Warcraft III Reforged saves made on Windows so they load on macOS.
+"""Convert Warcraft III Reforged saves made on Windows so they load on macOS, or the other way round.
 
 Problem: some pathing objects in the save hold a table. Windows writes its header as 4 u32, Mac reads 5:
 
@@ -17,6 +17,7 @@ The objects sit in tagged sub-sections. The game writes the same objects twice:
      ^ converted here                  ^ second pass, no tables, kept as is
 
 Usage: python3 convert.py <out_dir> <windows_save.w3z>...
+       python3 convert.py --to-windows <out_dir> <mac_save.w3z>...
 """
 import collections
 import os
@@ -121,25 +122,59 @@ def convert_block(d: bytes, stats: collections.Counter) -> bytes:
     return bytes(out)
 
 
-def convert_sub_section(p: bytes, len_off: int, stats: collections.Counter) -> bytes:
+# class -> offset of its first table
+FIRST_TABLE = {"CLrPathingAcc": 32, "CLrPath": 56, "CPrCluster": 0, "CRlAgentDef": 100, "CPoPoInterfLis": 128}
+
+
+def drop_word(d: bytes, o: int):
+    """Mac table header at o -> the Windows one: [A][A] becomes [0]. None if it can't be a Mac header."""
+    ok = o + 20 <= len(d) and d[o:o + 4] == d[o + 4:o + 8]
+    return d[:o] + b"\0\0\0\0" + d[o + 8:] if ok else None
+
+
+def convert_block_to_windows(d: bytes, stats: collections.Counter) -> bytes:
+    """Reverse of convert_block. A block counts as a Mac one only if convert_block turns the result back into it."""
+    fits = []
+    for name, o in FIRST_TABLE.items():
+        w = drop_word(d, o)
+        if w and name == "CLrPath":  # its second table starts 10 bytes after the first one ends
+            w = drop_word(w, o + 16 + 8 * struct.unpack_from("<I", w, o + 12)[0] + 10)
+        if w and LAYOUTS[name][0](w) and convert_block(w, collections.Counter()) == d:
+            fits.append((name, w))
+    assert len(fits) <= 1, f"block fits {[f[0] for f in fits]}"
+    if not fits:
+        return d
+    stats[fits[0][0]] += 1
+    return fits[0][1]
+
+
+def convert_sub_section(p: bytes, len_off: int, stats: collections.Counter, convert=convert_block) -> bytes:
     end, pos, body = len_off + 4 + struct.unpack_from("<I", p, len_off)[0], len_off + 4, bytearray()
     while pos < end:
         ln = block_len(p, pos)
-        d = convert_block(p[pos + 4:pos + 4 + ln], stats)
+        d = convert(p[pos + 4:pos + 4 + ln], stats)
         body += struct.pack("<I", len(d)) + d + TAG
         pos += 8 + ln
     return p[:len_off] + struct.pack("<I", len(body)) + bytes(body) + p[end:]
 
 
-def convert_save(src: str, dst: str) -> str:
+def convert_payload(p: bytes, to_windows: bool) -> tuple[bytes, collections.Counter]:
+    convert = convert_block_to_windows if to_windows else convert_block
+    s3, s4 = locate(p)
+    stats = collections.Counter()
+    new = convert_sub_section(p, s4, stats, convert)
+    new = convert_sub_section(new, s3, stats, convert)  # sub-section 3 is before 4: its offset is unchanged
+    return new, stats
+
+
+def convert_save(src: str, dst: str, to_windows: bool = False) -> str:
     raw = open(src, "rb").read()
     hdr, p = w3z.parse(raw)
     assert not hdr["errors"], hdr["errors"]
-    s3, s4 = locate(p)
-    stats = collections.Counter()
-    new = convert_sub_section(p, s4, stats)
-    new = convert_sub_section(new, s3, stats)  # sub-section 3 is before 4: its offset is unchanged
-    assert stats, "no tables found: already a Mac save?"
+    new, stats = convert_payload(p, to_windows)
+    assert stats, f"no tables found: already a {'Windows' if to_windows else 'Mac'} save?"
+    if to_windows:
+        assert convert_payload(new, False) == (p, stats), "converting back does not give the original save"
     out = w3z.build(raw, hdr, new)
     h2, p2 = w3z.parse(out)
     assert not h2["errors"] and p2 == new, h2["errors"]
@@ -149,13 +184,18 @@ def convert_save(src: str, dst: str) -> str:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
+    args = sys.argv[1:]
+    to_windows = args[:1] == ["--to-windows"]
+    if to_windows:
+        args = args[1:]
+    if len(args) < 2:
         sys.exit(__doc__)
-    out_dir, *saves = sys.argv[1:]
+    out_dir, *saves = args
     failed = 0
     for src in saves:
         try:
-            print(os.path.basename(src), "->", convert_save(src, os.path.join(out_dir, os.path.basename(src))))
+            dst = os.path.join(out_dir, os.path.basename(src))
+            print(os.path.basename(src), "->", convert_save(src, dst, to_windows))
         except (AssertionError, ValueError, OSError) as e:
             failed += 1
             print(os.path.basename(src), "-> FAILED:", e)

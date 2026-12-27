@@ -6,7 +6,7 @@ On Mac, a save made on Windows fails with *"There was an error trying to load th
 or the game crashes. The Windows and Mac builds write some pathing data in the save differently.
 This tool rewrites that data in the Mac format. Everything else in the save stays byte for byte.
 
-Tested with campaign saves on Warcraft III Reforged 3.0.0.24268 (Mac).
+Tested with campaign saves on Warcraft III Reforged 3.0.0.24268 (Mac) and 3.0.1.24371 (Mac and Windows).
 
 ## Usage
 
@@ -29,8 +29,27 @@ Needs Python 3.9+, no other dependencies.
    Give them a new name if a file with the same name is already there.
 4. Load them in the game.
 
+### Mac to Windows
+
+Add `--to-windows` to convert Mac saves so they load on Windows:
+
+```sh
+python3 convert.py --to-windows ~/Desktop/converted "Treachery.w3z"
+```
+
+On Windows, the save folder is `Documents\Warcraft III\BattleNet\<account-id>\Campaigns\<campaign>\`.
+
+### Missions with several areas
+
+Some campaign missions have more than one area. Each area you have visited has its own save, in
+`Blizzard/<save name>/` and in `Blizzard/Zones/` (the game's working copy), next to the campaign's saves.
+Convert these too, or the save loads but moving to another area fails. The file names repeat between
+folders, so convert each folder into its own output folder.
+
+### Safety
+
 The tool never overwrites files and never changes the input saves. If a save doesn't match the format
-it expects (for example, a save that is already a Mac save), it prints `FAILED` and writes nothing.
+it expects (for example, a save that is already in the target format), it prints `FAILED` and writes nothing.
 Keep your originals anyway.
 
 ## What is different
